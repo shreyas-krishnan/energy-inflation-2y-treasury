@@ -5,18 +5,18 @@ Link: https://alfred.stlouisfed.org
 Help: https://alfred.stlouisfed.org/help
 This data may be copyrighted. Please refer to the Terms of Use:
 https://fred.stlouisfed.org/legal#fred-terms-faq
-File Created: 2026-11-08 4:46 PM CST
+File Created: 2026-12-09 3:00 PM CST
 -------------------------------------------------------------------------
 
 -------------------------------  ---------------  ----------
 Name                             Real Time Start  Period End
-Consumer Price Index             1949-03-24       2026-10-14
+Consumer Price Index             1949-03-24       2026-11-10
 
 Link
-http://www.bls.gov/cpi/          1949-03-24       2026-10-14
+http://www.bls.gov/cpi/          1949-03-24       2026-11-10
 
 Source
-U.S. Bureau of Labor Statistics  1949-03-24       2026-10-14
+U.S. Bureau of Labor Statistics  1949-03-24       2026-11-10
 
 -------------------------------  ---------------  ----------
 
@@ -988,4 +988,5 @@ Release Dates:
 2026-08-12
 2026-09-11
 2026-10-14
+2026-11-10
 ----------
