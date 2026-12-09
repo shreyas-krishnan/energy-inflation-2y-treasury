@@ -48,7 +48,7 @@ def calendar(cfg: dict, raw: Path, start: pd.Timestamp, end: pd.Timestamp) -> pd
     nxt = steo_next_release(raw / "web" / "eia_steo.html")
     if nxt is not None:
         rows.append({"date": nxt, "event": "EIA Short-Term Energy Outlook",
-                     "why": "Moves the falling (EIA) gasoline path and the below-EIA trigger",
+                     "why": "Moves EIA's gasoline path and the below-EIA trigger",
                      "source": "EIA STEO page"})
     for f in fomc_meetings(raw / "web" / "fomc_calendar.html"):
         rows.append({**f, "why": "Policy decision; resets the front end of the curve and the forward"})
@@ -76,8 +76,8 @@ def triggers(cfg: dict, raw: Path, p3: dict, p2_metrics: pd.DataFrame, nowcast: 
         if m <= pd.Timestamp(p3["inflation"]["meta"]["anchor_month"]):
             continue
         rows.append({"trigger": f"Retail gasoline, {m:%b %Y} monthly average",
-                     "supports_note_if": f"<= ${r['falling'] * (1 - tc['gas_below_eia_pct'] / 100):.2f} "
-                                         f"({tc['gas_below_eia_pct']}% below EIA's ${r['falling']:.2f})",
+                     "supports_note_if": f"<= ${r['eia'] * (1 - tc['gas_below_eia_pct'] / 100):.2f} "
+                                         f"({tc['gas_below_eia_pct']}% below EIA's ${r['eia']:.2f})",
                      "against_note_if": f"> ${r['stable'] * (1 + tc['gas_above_stable_pct'] / 100):.2f} (today's price)",
                      "current": f"${mtd.mean():.2f} month-to-date ({len(mtd)} wk)" if m.to_period("M") == weekly.index[-1].to_period("M") else "",
                      "source": "EIA weekly (GASREGW); EIA STEO"})

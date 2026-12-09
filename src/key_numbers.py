@@ -47,11 +47,14 @@ def collect(cfg: dict, p3: dict) -> dict:
     core = dp.load_fred(raw, "CPILFENS").dropna()
     en = dp.load_fred(raw, "CPIENGNS").dropna()
     last = a.index.max()
-    ya = last - pd.DateOffset(years=1)
+    from .inflation import latest_yoy_month
+    ym = latest_yoy_month(pd.DataFrame({"a": a, "c": core, "e": en}), last)
+    ya = ym - pd.DateOffset(years=1)
     k["latest_cpi_month"] = last.strftime("%Y-%m")
-    k["headline_yoy_latest"] = 100 * (a[last] / a.get(ya, np.nan) - 1)
-    k["core_yoy_latest"] = 100 * (core[last] / core.get(ya, np.nan) - 1)
-    k["energy_yoy_latest"] = 100 * (en[last] / en.get(ya, np.nan) - 1)
+    k["yoy_month"] = ym.strftime("%Y-%m")  # differs from latest_cpi_month when the year-ago month is unpublished
+    k["headline_yoy_latest"] = 100 * (a[ym] / a[ya] - 1)
+    k["core_yoy_latest"] = 100 * (core[ym] / core[ya] - 1)
+    k["energy_yoy_latest"] = 100 * (en[ym] / en[ya] - 1)
     # largest monthly CPI gasoline (NSA) change in the 12 months to the latest CPI month
     gnsa = dp.load_fred(raw, "CUUR0000SETB01").dropna()
     gch = (100 * gnsa.pct_change(fill_method=None))[last - pd.DateOffset(months=11):last]
@@ -110,6 +113,10 @@ def collect(cfg: dict, p3: dict) -> dict:
     k["anchor_month"] = pd.Timestamp(infl["meta"]["anchor_month"]).strftime("%B %Y")
     k["anchor_actual_gas"] = infl["meta"]["anchor_actual_avg"]
     k["anchor_steo_gas"] = infl["meta"]["anchor_steo"]
+    k["eia_scenario"] = infl["meta"]["eia_scenario"]          # which named path is EIA's forecast
+    k["eia_vs_today_avg_pct"] = infl["meta"]["eia_vs_today_avg_pct"]  # EIA path vs today's price, path average
+    k["eia_distinct"] = bool(infl["meta"]["eia_distinct"])   # False: both views price the same path
+    k["eia_distinct_min_pct"] = cfg["treasury_trade"]["rate_scenarios"]["eia_distinct_min_pct"]
     for c, v in infl["used"].items():
         k[f"assume_{c}_pct"] = v["annual_pct"]
     k["core_3m_ann_trigger"] = k["assume_core_pct"] + cfg["triggers"]["core_3m_ann_excess_pp"]
@@ -129,7 +136,9 @@ def collect(cfg: dict, p3: dict) -> dict:
         k[f"model_vs_1to1_max_pp_{s}"] = float(np.nanmax(np.abs(mm - b["headline_yoy_pct"].values)))
     k["gas_weight_pct"] = float(base["gas_weight_pct"].iloc[0])
     k["gas_10pct_headline_pp"] = k["gas_weight_pct"] / 100 * 10
-    k["gas_drop_eia_pct"] = 100 * (k["gas_end_falling"] / k["anchor_actual_gas"] - 1)
+    k["gas_end_eia"] = k[f"gas_end_{k['eia_scenario']}"]
+    k["yoy_end_eia"] = k[f"yoy_end_{k['eia_scenario']}"]
+    k["gas_drop_eia_pct"] = 100 * (k["gas_end_eia"] / k["anchor_actual_gas"] - 1)  # EIA path change from the anchor month
     cs = pd.read_csv(T / "headline_core_sensitivity.csv")
     for s in ["falling", "stable", "rising"]:
         v = cs[cs["scenario"] == s]["headline_yoy_end_pct"]
@@ -186,7 +195,8 @@ DATA_KEYS = ["latest_cpi_month", "steo_vintage", "last_weekly_gas_date", "pricin
 WATCH = {  # key: (label, threshold for "material" change)
     "rec_short": ("Recommendation", None), "headline_yoy_latest": ("Latest headline CPI y/y, %", 0.05),
     "nowcast_gas_1to1": ("Next CPI gasoline nowcast (1:1), % m/m", 0.5), "last_weekly_gas": ("Latest weekly gasoline, $", 0.03),
-    "gas_end_falling": ("EIA-path gasoline at path end, $", 0.03), "yoy_end_falling": ("Headline y/y at path end, falling, %", 0.05),
+    "eia_scenario": ("Scenario that follows EIA's path", None),
+    "gas_end_eia": ("EIA-path gasoline at path end, $", 0.03), "yoy_end_falling": ("Headline y/y at path end, falling, %", 0.05),
     "yoy_end_stable": ("Headline y/y at path end, stable, %", 0.05), "y0": ("2-year yield, %", 0.02),
     "breakeven": ("Breakeven = forward, %", 0.02), "bill_hpr": ("Bill 6-month return, %", 0.02),
     "priced_rise_bp": ("Rise priced vs unchanged curve, bp", 3), "x_hyp_expected": ("Expected edge, flat-gas view, %", 0.05),

@@ -18,6 +18,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
 import yaml
@@ -33,8 +34,12 @@ STATIC = Path("site")
 JUNIT = OUT / "build" / "test_results.xml"
 E = html.escape
 SCENARIOS = ["below_eia", "falling", "stable", "rising"]
-SCEN_LABEL = {"below_eia": "Below EIA (reference)", "falling": "Falling gasoline (EIA path)",
-              "stable": "Stable gasoline (today's price)", "rising": "Rising gasoline (mirror of EIA)"}
+def scen_labels(k: dict) -> dict:
+    """Long scenario names; which of falling / rising is EIA's path depends on the run."""
+    eia = k.get("eia_scenario", "falling")
+    other = "rising" if eia == "falling" else "falling"
+    return {"below_eia": "Below EIA (reference)", eia: f"{eia.capitalize()} gasoline (EIA path)",
+            "stable": "Stable gasoline (today's price)", other: f"{other.capitalize()} gasoline (mirror of EIA)"}
 SCEN_SHORT = {"below_eia": "Below EIA", "falling": "Falling", "stable": "Stable", "rising": "Rising"}
 VIEWS = {"hyp": ("hypothesis", "Market prices flat gasoline"), "cons": ("consensus", "Market prices EIA's forecast")}
 VIEW_SHORT = {"hyp": "Flat gasoline", "cons": "EIA's forecast"}
@@ -67,6 +72,10 @@ def ym(s) -> str:
 
 def cpi_month(k) -> str:
     return pd.Timestamp(k["latest_cpi_month"]).strftime("%B %Y")
+
+
+def yoy_month(k) -> str:
+    return pd.Timestamp(k.get("yoy_month", k["latest_cpi_month"])).strftime("%B %Y")
 
 
 # ---------------------------------------------------------------- the automated checks, in plain English
@@ -144,6 +153,8 @@ CHECK_GROUPS = [
          "test_consensus_mapping_only_moves_the_anchor":
              "The two market views use the same step size and differ only in which path is priced",
          "test_below_eia_is_one_step_below_falling": "The below-EIA reference path sits one step below EIA's path",
+         "test_scenario_names_follow_direction_vs_today":
+             "When pump prices are already below EIA's forecast, EIA's path is labeled rising, not falling",
      }},
     {"title": "Reports say only what the model found",
      "why": "The memo, deck and this page are written by code. These checks stop any number from appearing that "
@@ -280,9 +291,15 @@ def insights(k: dict, cfg: dict) -> str:
          f"rate. That is {n(k['priced_rise_bp'], 0)} bp above the {n(k['rolldown'])}% it would be if the yield curve "
          f"stood still, so the note starts with a hurdle to clear."),
         ("Whether gasoline is &ldquo;priced in&rdquo; decides the call",
-         f"If the market's forward assumes flat gasoline, EIA's falling path is upside and the expected edge is "
-         f"{sgm(k['x_hyp_expected'])}%. If the forward already assumes EIA's path, it is {sgm(k['x_cons_expected'])}%. "
-         f"The rule buys only if the edge clears {n(k['min_edge'])}% under that stricter second view"
+         (f"Pump prices have caught up with EIA's forecast: the two are within {n(k['eia_distinct_min_pct'], 0)}% of "
+          f"each other, so it makes no difference which one the market prices. The expected edge is "
+          f"{sgm(k['x_cons_expected'])}% either way. The rule buys only if the edge clears {n(k['min_edge'])}%"
+          if not k.get("eia_distinct", True) else
+          f"If the market's forward assumes flat gasoline, EIA's path is "
+          f"{'upside' if k.get('eia_scenario', 'falling') == 'falling' else 'downside'} for the note and the expected "
+          f"edge is {sgm(k['x_hyp_expected'])}%. If the forward already assumes EIA's path, it is "
+          f"{sgm(k['x_cons_expected'])}%. The rule buys only if the edge clears {n(k['min_edge'])}% under that "
+          f"stricter second view")
          + (", and it does." if buy else ". It does not, so the answer is no trade.")),
         ("Core inflation is the bigger risk",
          f"Core prices rose at a {n(k['core_3m_ann_sa'], 1)}% annual pace over the last three months, above the "
@@ -316,8 +333,12 @@ def how_it_works(k: dict) -> str:
          "Every run downloads fresh data from FRED and ALFRED (St. Louis Fed), the BLS, EIA, the U.S. Treasury, "
          "TreasuryDirect and the Federal Reserve, stamps each file with the date it was pulled, and cross-checks the "
          "headline facts against a second source. If any download fails, the run stops instead of guessing.",
-         f"Latest CPI month: {E(cpi_month(k))}. Over the past year headline CPI is up {n(k['headline_yoy_latest'], 1)}%, "
-         f"core {n(k['core_yoy_latest'], 1)}% and energy {n(k['energy_yoy_latest'], 1)}% (not seasonally adjusted).",
+         f"Latest CPI month: {E(cpi_month(k))}. Over the 12 months to {E(yoy_month(k))} headline CPI is up "
+         f"{n(k['headline_yoy_latest'], 1)}%, core {n(k['core_yoy_latest'], 1)}% and energy {n(k['energy_yoy_latest'], 1)}% "
+         f"(not seasonally adjusted)."
+         + ("" if yoy_month(k) == cpi_month(k) else
+            f" The 12-month change to {E(cpi_month(k))} can't be measured because BLS never published "
+            f"{tm('2025-10-01', 'month')} CPI."),
          ["src/download.py", "src/verify.py"]),
         ("Module A &middot; Measure pass-through", "When pump prices move, how much shows up in the CPI gasoline index?",
          f"A regression of the monthly change in CPI gasoline on the monthly change in EIA's weekly retail price, with "
@@ -336,8 +357,8 @@ def how_it_works(k: dict) -> str:
          ["src/walkforward.py"]),
         ("Module C &middot; Project headline inflation", "Where does headline CPI go if gasoline falls, holds or rises?",
          f"Rebuilds headline CPI from core, food, gasoline ({n(k['gas_weight_pct'], 1)}% of the basket) and other "
-         f"energy. Gasoline follows three paths: EIA's {k['steo_vintage']} forecast, today's price, or a mirror-image "
-         f"rise. Core, food and other energy grow at their recent pace, which is an assumption, not a forecast.",
+         f"energy. Gasoline follows three paths: EIA's {k['steo_vintage']} forecast, today's price, or EIA's move "
+         f"mirrored the other way. In this run EIA's path is the {k.get('eia_scenario', 'falling')} case. Core, food and other energy grow at their recent pace, which is an assumption, not a forecast.",
          f"Headline CPI by {k['path_end_month']}: {n(k['yoy_end_falling'], 1)}% if gasoline falls, "
          f"{n(k['yoy_end_stable'], 1)}% if it holds, {n(k['yoy_end_rising'], 1)}% if it rises "
          f"(now {n(k['headline_yoy_latest'], 1)}%).",
@@ -393,7 +414,7 @@ def explorer_data(k: dict) -> dict:
             p[f] = round(float(p[f]), 6)
     return {"points": pts, "breakeven": k["breakeven"], "forward": k["forward"], "rolldown": k["rolldown"],
             "bill": k["bill_hpr"], "days": k["holding_days"], "horizon": dlong(k["horizon_date"]),
-            "labels": {"rolldown": "Curve unchanged", **SCEN_LABEL}, "short": {"rolldown": "Unchanged", **SCEN_SHORT},
+            "labels": {"rolldown": "Curve unchanged", **scen_labels(k)}, "short": {"rolldown": "Unchanged", **SCEN_SHORT},
             "views": {c: v[1] for c, v in VIEWS.items()}}
 
 
@@ -483,8 +504,10 @@ def figures(k: dict) -> list[dict]:
          "takeaway": f"By {k['path_end_month']}: {n(k['yoy_end_falling'], 1)}% if gasoline falls, "
                      f"{n(k['yoy_end_stable'], 1)}% if it holds, {n(k['yoy_end_rising'], 1)}% if it rises, against "
                      f"{n(k['headline_yoy_latest'], 1)}% now.",
-         "shows": "Actual 12-month CPI inflation (gray) and the model's paths: gasoline falling along EIA's forecast, "
-                  "holding at today's price, or rising by the same amount. The dotted line is a below-EIA reference.",
+         "shows": "Actual 12-month CPI inflation (gray) and the model's paths: gasoline following EIA's forecast, "
+                  "holding at today's price, or moving the same amount the other way. Paths are named by direction "
+                  f"versus today's price; EIA's is the {k.get('eia_scenario', 'falling')} one in this run. The dotted "
+                  "line is a below-EIA reference.",
          "read": "The break in the gray line is real: BLS never published October 2025 CPI, so that year-over-year rate "
                  "cannot be computed. Dashed lines use the estimated pass-through model instead of the 1:1 rule; they "
                  "barely differ."},
@@ -521,10 +544,16 @@ def scenarios(k: dict) -> str:
     sc = pd.read_csv(T / "treasury_scenarios.csv")
     ycol = next(c for c in sc.columns if c.startswith("horizon_1p5y_yield_pct"))
     end = pd.Timestamp(k["path_end_month"]).strftime("%b %Y")
-    desc = {"hyp": f"The forward assumes pump prices stay near {usd(k['last_weekly_gas'])}. A fall along EIA's path "
-                   f"would be news and pull the yield one step below the forward.",
-            "cons": "The forward already assumes EIA's falling path. Only a fall beyond EIA's forecast is news; flat "
-                    "gasoline would push the yield one step above the forward."}
+    eia_falls = k.get("eia_scenario", "falling") == "falling"
+    same = not k.get("eia_distinct", True)
+    desc = {"hyp": f"The forward assumes pump prices stay near {usd(k['last_weekly_gas'])}. Gasoline falling would be "
+                   f"news and pull the yield one step below the forward; rising would push it one step above.",
+            "cons": (f"EIA's path is within {n(k['eia_distinct_min_pct'], 0)}% of today's pump price, so it counts as "
+                     "the same path: this view prices the same gasoline as the first and gives the same answer.") if same else
+                    ("The forward already assumes EIA's falling path. Only a fall beyond EIA's forecast is news; flat "
+                     "gasoline would push the yield one step above the forward.") if eia_falls else
+                    ("The forward already assumes EIA's path, which now sits above today's pump price. Flat gasoline "
+                     "is already below what is priced and would pull the yield one step below the forward.")}
     panels = []
     for c, (mapping, label) in VIEWS.items():
         d = sc[sc["mapping"] == mapping].set_index("scenario")
@@ -532,7 +561,7 @@ def scenarios(k: dict) -> str:
         for s in SCENARIOS:
             r = d.loc[s]
             prob = "none" if pd.isna(r["probability"]) else n(r["probability"])
-            rows.append(f'<tr><td><i class="dot dot--{s}" aria-hidden="true"></i>{SCEN_LABEL[s]}</td>'
+            rows.append(f'<tr><td><i class="dot dot--{s}" aria-hidden="true"></i>{scen_labels(k)[s]}</td>'
                         f'<td class="num" data-label="Probability">{prob}</td>'
                         f'<td class="num" data-label="Gasoline, {end}">{usd(r["retail_gas_end_usd"])}</td>'
                         f'<td class="num" data-label="Headline CPI">{n(r["headline_yoy_end_pct"], 1)}%</td>'
@@ -946,5 +975,35 @@ def build(cfg: dict, out: Path = DOCS) -> Path:
     return out / "index.html"
 
 
+def copy_local(cfg: dict, src: Path = DOCS):
+    """Mirror the built site into site.local_copy and put a double-click shortcut beside it.
+
+    Returns the shortcut path, or None when no copy is configured or the parent folder is missing.
+    Only replaces a folder that holds a previous copy of this site, never anything else.
+    """
+    target = cfg.get("site", {}).get("local_copy")
+    if not target:
+        return None
+    dest = Path(target).expanduser()
+    if not dest.parent.is_dir():
+        return None
+    if dest.exists():
+        if not ((dest / "index.html").exists() and (dest / ".nojekyll").exists()):
+            raise SystemExit(f"{dest} exists but is not a copy of this site; not overwriting it.")
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest)
+    url = quote(dest.name) + "/index.html"
+    shortcut = dest.parent / "Open results page.html"
+    shortcut.write_text(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        "<title>Opening the results page</title>"
+        f'<meta http-equiv="refresh" content="0; url={url}"></head>'
+        f'<body><p><a href="{url}">Open the results page</a></p></body></html>\n'
+    )
+    return shortcut
+
+
 if __name__ == "__main__":
-    print(build(yaml.safe_load(open("config.yaml"))))
+    _cfg = yaml.safe_load(open("config.yaml"))
+    print(build(_cfg))
+    print(copy_local(_cfg))

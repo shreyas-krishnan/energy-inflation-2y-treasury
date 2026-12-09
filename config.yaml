@@ -135,12 +135,17 @@ treasury_trade:
     # Yield shift in steps of shift_bp, by gasoline scenario, under two views of what the market
     # has already priced in (the forward is the market's price; the question is which gasoline
     # path that price embeds):
-    #   hypothesis: market prices flat gasoline -> EIA's falling path is a downside surprise.
-    #   consensus : market prices EIA's public forecast -> only gasoline below EIA's path is a
-    #               downside surprise. Same step size and probabilities; only the anchor moves.
-    mappings:
-      hypothesis: {below_eia: -2, falling: -1, stable: 0, rising: 1}
-      consensus:  {below_eia: -1, falling: 0, stable: 1, rising: 2}
+    #   hypothesis: market prices flat gasoline (today's pump price).
+    #   consensus : market prices EIA's public forecast.
+    # Scenario levels: falling -1, stable 0, rising +1, below-EIA one level under EIA's path;
+    # shift = level minus the priced level (src/phase3.py rate_steps). When EIA's path is the
+    # falling one this is hypothesis {below_eia -2, falling -1, stable 0, rising 1} and
+    # consensus {below_eia -1, falling 0, stable 1, rising 2}. Same step size and probabilities
+    # in both views; only the anchor moves.
+    # ASSUMPTION: EIA's path counts as a different gasoline path from today's price only if the
+    # two differ by at least this much on average over the path (same 5% as the below-EIA trigger).
+    # Below it, both views price the same path, so a small gap never gets a full yield step.
+    eia_distinct_min_pct: 5.0
   # ASSUMPTION: scenario probabilities. Equal weights are a neutral placeholder - set your own.
   probabilities: {falling: 0.3333, stable: 0.3334, rising: 0.3333}
 
@@ -174,3 +179,7 @@ site:
   pages_url: "https://shreyas-krishnan.github.io/energy-inflation-2y-treasury/"
   workflow_file: "run-analysis.yml"
   schedule_note: "every weekday at about 7:15 pm US Central"
+  # A copy of the website in a folder on this Mac, refreshed after every local run, plus an
+  # "Open results page.html" shortcut next to it. Skipped when the parent folder doesn't exist
+  # (for example on GitHub's machines). Delete this line to turn it off.
+  local_copy: "~/Desktop/Energy Pricing Macro/Results website"

@@ -78,6 +78,19 @@ def seasonal_pattern(r: pd.Series, end: pd.Timestamp, years: int) -> pd.Series:
     return (m - m.mean()).reindex(range(1, 13)).fillna(0.0)
 
 
+def latest_yoy_month(frame, end: pd.Timestamp) -> pd.Timestamp:
+    """Latest month <= end at which every series has both that month and the year-ago month
+    published. BLS never published October 2025 CPI, so no 12-month change to October 2026 can be
+    measured; the window then ends one month earlier instead of filling the gap with a guess."""
+    df = frame.to_frame() if isinstance(frame, pd.Series) else frame
+    ok = df.notna().all(axis=1)
+    for m in sorted(df.index[(df.index <= end) & ok.values], reverse=True):
+        ya = m - pd.DateOffset(years=1)
+        if ya in df.index and ok[ya]:
+            return m
+    raise ValueError(f"no published 12-month change up to {end:%Y-%m}")
+
+
 def trailing_annual_log(idx_series: pd.Series, end: pd.Timestamp) -> float:
     return float(np.log(idx_series[end] / idx_series[end - pd.DateOffset(years=1)]))
 
@@ -94,18 +107,20 @@ def other_energy_trailing_annual_log(idx: pd.DataFrame, w: pd.DataFrame, end: pd
 def nongas_paths(idx, w, r, last: pd.Timestamp, months: pd.DatetimeIndex, cfg_inf: dict) -> tuple[pd.DataFrame, dict]:
     """Assumed monthly NSA changes for core, food and other energy over `months`."""
     years = cfg_inf["seasonal_window_years"]
+    end = latest_yoy_month(idx[["core", "food", "energy", "gasoline"]], last)
     trend = {
-        "core": trailing_annual_log(idx["core"], last),
-        "food": trailing_annual_log(idx["food"], last),
-        "other_energy": other_energy_trailing_annual_log(idx, w, last),
+        "core": trailing_annual_log(idx["core"], end),
+        "food": trailing_annual_log(idx["food"], end),
+        "other_energy": other_energy_trailing_annual_log(idx, w, end),
     }
+    note = "" if end == last else f" (12 months to {last:%Y-%m} not measurable: Oct 2025 CPI never published)"
     used = {}
     out = pd.DataFrame(index=months)
     for c in ["core", "food", "other_energy"]:
         override = cfg_inf["component_trend_annual_pct"].get(c)
         t = np.log1p(override / 100) if override is not None else trend[c]
         used[c] = {"annual_pct": 100 * np.expm1(t), "source": "config override" if override is not None
-                   else f"trailing 12-month NSA change to {last:%Y-%m}"}
+                   else f"trailing 12-month NSA change to {end:%Y-%m}{note}"}
         seas = seasonal_pattern(r[c], last, years)
         out[c] = np.expm1(t / 12 + seas.reindex(months.month).values)
     return out, used
@@ -130,34 +145,49 @@ def steo_monthly(xlsx: Path, code: str = "MGRARUS_$") -> tuple[pd.Series, str]:
 def gasoline_scenarios(weekly: pd.Series, steo: pd.Series, months: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     """Monthly average retail regular gasoline ($/gal) by scenario for `months`.
 
-    Complete months use actual EIA weekly averages. For later months:
-      stable : last weekly price held flat.
-      falling: EIA STEO path, anchored to the last complete month (EIA's own month-to-month
-               log changes applied to the actual average).
-      rising : mirror image of the falling path around the stable path (same-size move up).
-      below_eia (reference, no probability): one more step down - falls below EIA's path by
-               as much as EIA's path falls below the stable path.
+    Complete months use actual EIA weekly averages. For later months three paths are built:
+      today : last weekly price held flat                      -> "stable"
+      EIA   : EIA STEO path, anchored to the last complete month (EIA's own month-to-month
+              log changes applied to the actual average)
+      mirror: mirror image of EIA's path around today's price (same-size move the other way)
+    Names follow what gasoline does relative to today's price: whichever of EIA / mirror averages
+    below today's price over the path is "falling", the other "rising". meta["eia_scenario"] says
+    which one is EIA's path (usually "falling"; "rising" when pump prices have already dropped
+    below EIA's forecast). Column "eia" repeats EIA's path for reference.
+      below_eia (reference, no probability): below EIA's path by as much as EIA's path differs
+              from today's price (equals today's price when EIA sits above it).
     """
     w = weekly.dropna()
     last_date, last_price = w.index[-1], float(w.iloc[-1])
     complete = dp.monthly_avg(w)
     complete = complete[complete.index + pd.offsets.MonthEnd(0) < last_date]
     anchor = complete.index.max()
-    out = pd.DataFrame(index=months, columns=["falling", "stable", "rising", "below_eia"], dtype=float)
+    eia = pd.Series(index=months, dtype=float)
+    for m in months:
+        if m <= anchor:
+            eia[m] = complete[m]
+            continue
+        if m not in steo.index or anchor not in steo.index:
+            raise ValueError(f"EIA STEO path missing {m:%Y-%m} or anchor {anchor:%Y-%m}")
+        eia[m] = complete[anchor] * steo[m] / steo[anchor]
+    fut = months[months > anchor]
+    gap = np.log(eia[fut] / last_price)
+    eia_scen = "falling" if len(fut) == 0 or gap.mean() <= 0 else "rising"
+    other = "rising" if eia_scen == "falling" else "falling"
+    out = pd.DataFrame(index=months, columns=["falling", "stable", "rising", "below_eia", "eia"], dtype=float)
     for m in months:
         if m <= anchor:
             out.loc[m] = complete[m]
             continue
-        if m not in steo.index or anchor not in steo.index:
-            raise ValueError(f"EIA STEO path missing {m:%Y-%m} or anchor {anchor:%Y-%m}")
-        fall = complete[anchor] * steo[m] / steo[anchor]
         out.loc[m, "stable"] = last_price
-        out.loc[m, "falling"] = fall
-        out.loc[m, "rising"] = last_price ** 2 / fall
-        out.loc[m, "below_eia"] = fall ** 2 / last_price
+        out.loc[m, eia_scen] = eia[m]
+        out.loc[m, other] = last_price ** 2 / eia[m]
+        out.loc[m, "below_eia"] = eia[m] * np.exp(-abs(np.log(eia[m] / last_price)))
+        out.loc[m, "eia"] = eia[m]
     meta = {"last_weekly_date": last_date.date(), "last_weekly_price": last_price,
             "anchor_month": anchor.date(), "anchor_actual_avg": float(complete[anchor]),
-            "anchor_steo": float(steo[anchor])}
+            "anchor_steo": float(steo[anchor]), "eia_scenario": eia_scen,
+            "eia_vs_today_avg_pct": float(100 * np.expm1(gap.mean())) if len(fut) else 0.0}
     return out, meta
 
 

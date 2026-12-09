@@ -88,11 +88,34 @@ def run_inflation(cfg: dict, raw: Path) -> dict:
 
     hist_yoy = 100 * (idx["all"] / idx["all"].shift(12) - 1)
     hist_yoy[idx.index.to_series().diff(12).dt.days.gt(366).values] = np.nan
-    charts.headline_scenarios(hist_yoy["2024-01-01":], paths, FIGS / "headline_cpi_scenarios.png", vintage)
+    charts.headline_scenarios(hist_yoy["2024-01-01":], paths, FIGS / "headline_cpi_scenarios.png", vintage,
+                              meta["eia_scenario"])
     return {"paths": paths, "last_cpi": last, "vintage": vintage, "used": used, "meta": meta}
 
 
 # ---------------- Module D ----------------
+LEVEL = {"falling": -1, "stable": 0, "rising": 1}
+
+
+def rate_steps(eia_scenario: str, eia_distinct: bool = True) -> dict:
+    """Yield shift (in steps of shift_bp) by gasoline scenario under the two views.
+
+    Each scenario sits at a level: falling -1, stable 0, rising +1, and the below-EIA reference
+    one level under EIA's path. The forward is the market's price; a view says which path it
+    embeds: hypothesis = today's price (stable), consensus = EIA's public forecast. Yield shift =
+    scenario level minus the priced level, so a path below what is priced means lower yields.
+    With EIA's path falling this gives hypothesis {below_eia -2, falling -1, stable 0, rising 1}
+    and consensus {below_eia -1, falling 0, stable 1, rising 2}.
+
+    eia_distinct False (EIA's path within eia_distinct_min_pct of today's price on average): EIA's
+    forecast and today's price are the same path for pricing purposes, so both views price it;
+    a full yield step is not attached to a gap smaller than that threshold."""
+    lv = {**LEVEL, "below_eia": LEVEL[eia_scenario] - 1}
+    priced = {"hypothesis": LEVEL["stable"],
+              "consensus": LEVEL[eia_scenario] if eia_distinct else LEVEL["stable"]}
+    return {v: {s: lev - p for s, lev in lv.items()} for v, p in priced.items()}
+
+
 def _bday():
     return CustomBusinessDay(calendar=USFederalHolidayCalendar())
 
@@ -205,7 +228,10 @@ def run_treasury(cfg: dict, raw: Path, infl: dict) -> dict:
     paths = infl["paths"]
     base = paths[paths["passthrough"] == cfg["inflation"]["passthrough_baseline"]]
     rows = []
-    for mname, mp in tc["rate_scenarios"]["mappings"].items():
+    distinct = abs(infl["meta"]["eia_vs_today_avg_pct"]) >= tc["rate_scenarios"]["eia_distinct_min_pct"]
+    infl["meta"]["eia_distinct"] = bool(distinct)
+    steps = rate_steps(infl["meta"]["eia_scenario"], distinct)
+    for mname, mp in steps.items():
         mrows = []
         for s in SCEN + REF:
             ye = y_fwd + mp[s] * shift / 100
@@ -224,7 +250,7 @@ def run_treasury(cfg: dict, raw: Path, infl: dict) -> dict:
         mrows.append({"mapping": mname, "scenario": "probability-weighted", "probability": 1.0,
                       "note_hpr_pct": e_note, "bill_hpr_pct": 100 * rb, "excess_pct": e_note - 100 * rb,
                       "excess_annualized_pct": (e_note - 100 * rb) * 365 / days})
-        # probability on the falling (EIA) path needed for zero expected excess, holding the
+        # probability on the falling path needed for zero expected excess, holding the
         # stable:rising ratio fixed
         ex = p.set_index("scenario")["excess_pct"]
         pr = p.set_index("scenario")["probability"]
@@ -251,7 +277,7 @@ def run_treasury(cfg: dict, raw: Path, infl: dict) -> dict:
     # gasoline outlook unchanged?"
     min_edge = cfg["recommendation"]["min_edge_pct"] / 100
     entry = {}
-    for mname, mp in tc["rate_scenarios"]["mappings"].items():
+    for mname, mp in steps.items():
         y_abs = {s: y_fwd + mp[s] * shift / 100 for s in SCEN}
 
         def edge(y_buy, y_abs=y_abs):

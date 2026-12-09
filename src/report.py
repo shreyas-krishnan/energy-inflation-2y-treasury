@@ -39,6 +39,35 @@ def img(path: Path, width_in: float) -> dict:
     return {"type": "image", "path": str(path.resolve()), "width_in": width_in, "height_in": width_in * h / w}
 
 
+def rel(a: float, b: float) -> str:
+    """'below' / 'above' / 'in line with': how price a compares with price b (to the cent)."""
+    return "below" if a < b - 0.005 else "above" if a > b + 0.005 else "in line with"
+
+
+def scen_label(k: dict, s: str) -> str:
+    """Scenario name plus which path it is: EIA's forecast or its mirror image."""
+    base = {"below_eia": "Below EIA (reference)", "falling": "Falling", "stable": "Stable", "rising": "Rising"}[s]
+    if s == k.get("eia_scenario", "falling"):
+        return f"{base} (EIA)"
+    return f"{base} (mirror)" if s in ("falling", "rising") else base
+
+
+def eia_note(k: dict) -> str:
+    """One sentence on which scenario EIA's path is, when that is not the usual falling case."""
+    gap = abs(k["eia_vs_today_avg_pct"])
+    side = "above" if k["eia_vs_today_avg_pct"] > 0 else "below"
+    if not k.get("eia_distinct", True):
+        return (f" Pump prices have caught up with EIA's forecast: EIA's path is only {n(gap, 1)}% {side} today's price "
+                f"on average, less than the {n(k['eia_distinct_min_pct'], 0)}% needed to count as a different path, so "
+                f"both market views price the same gasoline. The falling and rising cases are EIA's path and its mirror "
+                f"image around today's price.")
+    if k.get("eia_scenario", "falling") == "falling":
+        return ""
+    return (f" Pump prices have already dropped below EIA's forecast: today's price is "
+            f"{n(gap, 0)}% under EIA's path on average, so in this run EIA's path is the "
+            f"rising scenario and the falling scenario is its mirror image below today's price.")
+
+
 def view_names():
     return {"hyp": "market prices flat gasoline", "cons": "market prices EIA's forecast"}
 
@@ -101,15 +130,18 @@ def memo_blocks(k: dict, cfg: dict) -> list[dict]:
     # 2
     H1("2. Thesis: gasoline inflation is fading, but slowly in the data")
     P(f"Pump prices are already falling. The {k['anchor_month']} average retail price was {usd(k['anchor_actual_gas'])}, "
-      f"below EIA's {usd(k['anchor_steo_gas'])} forecast for that month, and the latest weekly price is "
-      f"{usd(k['last_weekly_gas'])} ({dlong(k['last_weekly_gas_date'])}). EIA's {k['steo_vintage']} outlook takes the monthly "
-      f"average to {usd(k['gas_end_falling'])} by {k['path_end_month']}, a {n(abs(k['gas_drop_eia_pct']), 0)}% decline.")
+      f"{rel(k['anchor_actual_gas'], k['anchor_steo_gas'])} EIA's {usd(k['anchor_steo_gas'])} estimate for that month, and the "
+      f"latest weekly price is {usd(k['last_weekly_gas'])} ({dlong(k['last_weekly_gas_date'])}). EIA's {k['steo_vintage']} "
+      f"outlook takes the monthly average to {usd(k['gas_end_eia'])} by {k['path_end_month']}, a "
+      f"{n(abs(k['gas_drop_eia_pct']), 0)}% {'decline' if k['gas_drop_eia_pct'] < 0 else 'rise'} from {k['anchor_month']}."
+      + eia_note(k))
     P(f"Gasoline now weighs {n(k['gas_weight_pct'])}% of the CPI, so a 10% move in pump prices moves headline inflation by "
       f"about {n(k['gas_10pct_headline_pp'])} pp. Holding core at its trailing pace of {n(k['assume_core_pct'])}%, food at "
       f"{n(k['assume_food_pct'])}% and other energy at {n(k['assume_other_energy_pct'])}% (assumptions), headline inflation "
-      f"reaches {n(k['yoy_end_falling'], 1)}% by {k['path_end_month']} if gasoline follows EIA, {n(k['yoy_end_stable'], 1)}% "
-      f"if it holds at today's price and {n(k['yoy_end_rising'], 1)}% if it rises as much as EIA expects it to fall. The latest "
-      f"reading is {n(k['headline_yoy_latest'], 1)}% for {pd.Timestamp(k['latest_cpi_month']):%B %Y}.")
+      f"reaches {n(k['yoy_end_falling'], 1)}% by {k['path_end_month']} if gasoline falls, {n(k['yoy_end_stable'], 1)}% "
+      f"if it holds at today's price and {n(k['yoy_end_rising'], 1)}% if it rises (EIA's path is the {k['eia_scenario']} "
+      f"case; the other is its mirror image around today's price). The latest "
+      f"reading is {n(k['headline_yoy_latest'], 1)}% for {pd.Timestamp(k.get('yoy_month', k['latest_cpi_month'])):%B %Y}.")
     P(f"The decline shows up late. In the stable case, year-over-year inflation peaks at {n(k['yoy_peak_stable'], 1)}% in "
       f"{k['yoy_peak_month_stable']} and falls only in {k['path_end_month']}, largely because the {k['gas_spike_month']} gasoline "
       f"jump (+{n(k['gas_spike_pct'], 1)}% in one month) drops out of the comparison. That base effect is public, so the "
@@ -134,7 +166,8 @@ def memo_blocks(k: dict, cfg: dict) -> list[dict]:
       f"range of {k['hist_err_n']} monthly forward errors since 1990. The two views differ only in which gasoline path the "
       f"forward already contains: \"{vn['hyp']}\" puts today's price at the forward; \"{vn['cons']}\" puts EIA's path there.")
     srows = []
-    for s, lab in [("below_eia", "Below EIA (reference)"), ("falling", "Falling (EIA)"), ("stable", "Stable"), ("rising", "Rising")]:
+    for s in ["below_eia", "falling", "stable", "rising"]:
+        lab = scen_label(k, s)
         srows.append([lab, usd(k[f"gas_end_{s}"]), f"{n(k[f'yoy_end_{s}'], 1)}%",
                       f"{n(k[f'y_hyp_{s}'])}%", f"{sg(k[f'x_hyp_{s}'])}%", f"{n(k[f'y_cons_{s}'])}%", f"{sg(k[f'x_cons_{s}'])}%"])
     srows.append(["Probability-weighted", "", "", "", f"{sg(k['x_hyp_expected'])}%", "", f"{sg(k['x_cons_expected'])}%"])
@@ -216,7 +249,7 @@ def memo_blocks(k: dict, cfg: dict) -> list[dict]:
     BUL([f"Core momentum: core inflation is running at {n(k['core_3m_ann_sa'], 1)}% annualized over the last three months, "
          f"against the {n(k['assume_core_pct'], 1)}% assumption; above {n(k['core_3m_ann_trigger'], 1)}% the stable and "
          f"rising cases become more likely regardless of gasoline.",
-         f"Oil supply: EIA's falling path depends on its oil outlook; if Brent runs ${cfg['triggers']['brent_above_steo_usd']} "
+         f"Oil supply: EIA's gasoline path depends on its oil outlook; if Brent runs ${cfg['triggers']['brent_above_steo_usd']} "
          f"or more above EIA's path, the rising case is in play.",
          "Policy reacts to core, not gasoline: a gasoline-only decline may not move the forward if core stays firm.",
          "Data quality: the missing October 2025 CPI and low late-2025 base distort year-over-year comparisons.",
@@ -269,7 +302,8 @@ def memo_blocks(k: dict, cfg: dict) -> list[dict]:
               f"{n(k['core_sens_pp'], 1)} pp core sensitivity: {n(k['yoy_end_stable_core_lo'], 1)}-{n(k['yoy_end_stable_core_hi'], 1)}% (stable)"],
              ["Gasoline to CPI", "1:1 retail pass-through", "Estimated Module A model as sensitivity"],
              ["Gasoline scenarios", f"EIA {k['steo_vintage']} path; today's price; mirror of EIA",
-              "Below-EIA path is a reference with no probability"],
+              f"Named by direction vs today's price (EIA's path is the {k['eia_scenario']} case); below-EIA path is a "
+              "reference with no probability"],
              ["Note yield", f"{n(k['y0'])}% (Treasury 2-year par yield)", "No quoted price available (FedInvest blocked)"],
              ["Rate scenarios", f"Forward ± steps of {n(k['shift_bp'], 0)} bp", "Half the IQR of historical forward errors"],
              ["Probabilities", " / ".join(f"{s} {v:.2f}" for s, v in pr.items()), "Placeholder in config.yaml"],
@@ -299,9 +333,12 @@ def deck_spec(k: dict, cfg: dict) -> dict:
          "notes": f"Note {k['note_cusip']} vs bill {k['bill_cusip']}, settle {k['settlement_date']}, horizon {k['horizon_date']}."},
         {"kind": "chart", "title": f"Gasoline is fading, but headline CPI only drops in {k['path_end_month']} data",
          "image": img(F / "headline_cpi_scenarios.png", 8.0),
-         "points": [f"{k['anchor_month']} pump prices averaged {usd(k['anchor_actual_gas'])}, under EIA's {usd(k['anchor_steo_gas'])}",
-                    f"EIA path: {usd(k['gas_end_falling'])} by {k['path_end_month']}",
-                    f"Headline y/y: {n(k['yoy_end_falling'], 1)}% (EIA) to {n(k['yoy_end_rising'], 1)}% (rising)",
+         "points": [f"Pump price {usd(k['last_weekly_gas'])} ({dlong(k['last_weekly_gas_date'])}); EIA path "
+                    f"{usd(k['gas_end_eia'])} by {k['path_end_month']}",
+                    f"EIA's path is the {k['eia_scenario']} case" + ("" if k['eia_scenario'] == "falling" else
+                                                                     ": pumps are already below EIA's forecast"),
+                    f"Headline y/y by {k['path_end_month']}: {n(k['yoy_end_falling'], 1)}% falling, "
+                    f"{n(k['yoy_end_stable'], 1)}% stable, {n(k['yoy_end_rising'], 1)}% rising",
                     f"Stable case first rises to {n(k['yoy_peak_stable'], 1)}% ({k['yoy_peak_month_stable']})"],
          "notes": "Core, food and other energy are assumptions (trailing 12-month pace). Sources: BLS, EIA."},
         {"kind": "ladder", "title": f"The market already prices a {n(k['priced_rise_bp'], 0)} bp rise in the 1.5-year yield",

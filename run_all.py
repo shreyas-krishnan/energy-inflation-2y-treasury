@@ -19,7 +19,12 @@ def main() -> None:
     cfg = yaml.safe_load(open("config.yaml"))
     if not cfg["project"]["as_of_date"]:
         import datetime as _dt
+        import json as _json
         cfg["project"]["as_of_date"] = _dt.date.today().isoformat()
+        if "--offline" in sys.argv:
+            # Offline reruns use the data already on disk: date them by when it was downloaded.
+            man = _json.loads(Path("data/raw/manifest.json").read_text())
+            cfg["project"]["as_of_date"] = max(str(m["retrieved"])[:10] for m in man if m.get("retrieved"))
     if "--offline" not in sys.argv:
         manifest = download.run(cfg)
         print(f"Downloaded {len(manifest)} items; manifest at data/raw/manifest.json")
@@ -49,6 +54,9 @@ def main() -> None:
     sys.stdout.flush()
     tests = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={junit}"])
     print(f"site: {site.build(cfg)}")
+    local = site.copy_local(cfg)
+    if local:
+        print(f"site copy: {local}")
     if tests.returncode != 0:
         sys.exit("Some automated checks failed (see above). The site shows which; nothing should be published.")
 

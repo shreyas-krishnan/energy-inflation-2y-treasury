@@ -151,12 +151,31 @@ def test_rising_mirrors_falling_around_stable():
 
 
 def test_consensus_mapping_only_moves_the_anchor():
-    cfg = yaml.safe_load(open(ROOT / "config.yaml"))
-    m = cfg["treasury_trade"]["rate_scenarios"]["mappings"]
-    assert set(m["hypothesis"]) == set(m["consensus"])
-    diffs = {m["consensus"][s] - m["hypothesis"][s] for s in m["hypothesis"]}
-    assert diffs == {1}                       # same step size; EIA path moves to the forward
-    assert m["consensus"]["falling"] == 0 and m["hypothesis"]["stable"] == 0
+    from src.phase3 import rate_steps
+    m = rate_steps("falling")
+    assert m["hypothesis"] == {"below_eia": -2, "falling": -1, "stable": 0, "rising": 1}
+    assert m["consensus"] == {"below_eia": -1, "falling": 0, "stable": 1, "rising": 2}
+    for eia in ("falling", "rising"):
+        m = rate_steps(eia)
+        diffs = {m["consensus"][s] - m["hypothesis"][s] for s in m["hypothesis"]}
+        assert len(diffs) == 1                # same step size; only the anchor moves
+        assert m["consensus"][eia] == 0 and m["hypothesis"]["stable"] == 0
+        assert m["consensus"]["below_eia"] == -1   # below what is priced -> lower yields
+    same = rate_steps("rising", eia_distinct=False)   # EIA within the threshold of today's price
+    assert same["consensus"] == same["hypothesis"]
+
+
+def test_scenario_names_follow_direction_vs_today():
+    """When pump prices are already below EIA's forecast, EIA's path is the rising one."""
+    weekly = pd.Series([4.0, 4.0, 4.0, 4.0, 3.0], index=pd.to_datetime(
+        ["2026-09-07", "2026-09-14", "2026-09-21", "2026-09-28", "2026-10-05"]))
+    steo = pd.Series([4.0, 3.6], index=pd.to_datetime(["2026-09-01", "2026-10-01"]))
+    sc, meta = inf.gasoline_scenarios(weekly, steo, pd.to_datetime(["2026-10-01"]))
+    r = sc.iloc[0]
+    assert meta["eia_scenario"] == "rising"
+    assert r["rising"] == pytest.approx(r["eia"]) == pytest.approx(3.6)
+    assert r["falling"] < r["stable"] < r["rising"]
+    assert r["below_eia"] == pytest.approx(r["stable"]) and r["below_eia"] < r["eia"]
 
 
 def test_below_eia_is_one_step_below_falling():

@@ -136,7 +136,7 @@ def forecast_errors(metrics: pd.DataFrame, out: Path, period: str = "all"):
 SCEN_COLORS = {"falling": SERIES[0], "stable": SERIES[1], "rising": SERIES[2]}
 
 
-def headline_scenarios(hist_yoy: pd.Series, paths: pd.DataFrame, out: Path, vintage: str):
+def headline_scenarios(hist_yoy: pd.Series, paths: pd.DataFrame, out: Path, vintage: str, eia_scenario: str = "falling"):
     fig, ax = plt.subplots(figsize=(8.5, 4.6))
     h = hist_yoy.asfreq("MS")  # keep NaN months as gaps (Oct 2025 was not published)
     ax.plot(h.index, h.values, color=INK2, lw=2, label="Actual (BLS, NSA)")
@@ -160,8 +160,9 @@ def headline_scenarios(hist_yoy: pd.Series, paths: pd.DataFrame, out: Path, vint
     ax.set_ylabel("% change from a year earlier")
     ax.legend(loc="upper left", fontsize=8)
     ax.margins(x=0.08)
-    _source(fig, f"Gasoline: 1:1 retail pass-through (solid). Falling = EIA STEO {vintage} path; stable = latest weekly price; "
-                 "rising = mirror of falling.\nCore, food, other energy: trailing 12-month pace + seasonal pattern (assumptions). "
+    other = "rising" if eia_scenario == "falling" else "falling"
+    _source(fig, f"Gasoline: 1:1 retail pass-through (solid). {eia_scenario.capitalize()} = EIA STEO {vintage} path; "
+                 f"stable = latest weekly price; {other} = mirror of EIA.\nCore, food, other energy: trailing 12-month pace + seasonal pattern (assumptions). "
                  "Oct 2026 y/y not computable: Oct 2025 CPI was not published. Sources: BLS, EIA.")
     fig.tight_layout(rect=(0, 0.08, 1, 1))
     fig.savefig(out); plt.close(fig)

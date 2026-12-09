@@ -23,19 +23,23 @@ class DataError(RuntimeError):
     pass
 
 
-def _get(url: str, retries: int = 3, **kw) -> requests.Response:
+def _get(url: str, retries: int = 4, **kw) -> requests.Response:
+    """GET with retries. Timeouts and HTTP errors (government sites sometimes return a 404 or 5xx
+    for a few minutes during maintenance) are retried with a growing wait; if every try fails the
+    run stops loudly. Nothing is ever substituted for a failed download."""
     last = None
     for attempt in range(retries):
         try:
             r = requests.get(url, headers=UA, timeout=(15, 120), **kw)
-        except requests.RequestException as e:  # timeouts: retry, then fail loudly
+        except requests.RequestException as e:
             last = e
-            time.sleep(5 * (attempt + 1))
-            continue
-        if r.status_code != 200:
-            raise DataError(f"HTTP {r.status_code} for {url}")
-        return r
-    raise DataError(f"Download failed after {retries} tries: {url} ({last})")
+        else:
+            if r.status_code == 200:
+                return r
+            last = f"HTTP {r.status_code}"
+        if attempt < retries - 1:
+            time.sleep(30 * (attempt + 1))
+    raise DataError(f"Download failed after {retries} tries ({last}): {url}")
 
 
 def _now() -> str:

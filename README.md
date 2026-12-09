@@ -35,6 +35,10 @@ python3 run_all.py          # fresh data -> Modules A-D -> memo and deck -> chec
 open docs/index.html        # the results page, built locally
 ```
 
+Each local run also refreshes a copy of the page in `~/Desktop/Energy Pricing Macro/Results website`
+with an **Open results page.html** shortcut beside it (`site.local_copy` in `config.yaml`; skipped if
+that folder doesn't exist).
+
 Add `--offline` to rerun on the data already in `data/raw/`. First time on a new computer:
 
 ```bash
